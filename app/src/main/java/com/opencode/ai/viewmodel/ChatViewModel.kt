@@ -12,6 +12,9 @@ import androidx.lifecycle.viewModelScope
 import com.opencode.ai.auth.GeminiTurn
 import com.opencode.ai.auth.GoogleAuthManager
 import com.opencode.ai.auth.GoogleLoginRequiredException
+import com.opencode.ai.data.ACTION_AGY_INSTALL
+import com.opencode.ai.data.ACTION_AGY_LOGIN
+import com.opencode.ai.data.ACTION_GEMINI_KEY
 import com.opencode.ai.data.ACTION_GOOGLE_LOGIN
 import com.opencode.ai.linux.LinuxManager
 import com.opencode.ai.data.AiModel
@@ -48,6 +51,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import android.util.Base64
 
 private const val ANTIGRAVITY_PROVIDER_ID = "google-antigravity"
+
+/** Antigravity CLI (agy), запущенный во встроенном Linux; вход в Google по ссылке. */
+private const val AGY_PROVIDER_ID = "agy-linux"
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -493,7 +499,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // Остатки старых версий: активный провайдер без адреса и без каталога больше не существует.
         val active = providerPrefs.getString("active_provider", "").orEmpty()
-        if (active.isNotBlank() && active != "opencode-server" && active != GoogleAuthManager.PROVIDER_ID &&
+        if (active.isNotBlank() && active != "opencode-server" && active != GoogleAuthManager.PROVIDER_ID && active != AGY_PROVIDER_ID &&
             providerPrefs.getString("base_$active", "").orEmpty().isBlank()
         ) {
             providerPrefs.edit().putString("active_provider", "opencode-server").apply()
@@ -994,7 +1000,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     val filteredModels: List<AiModel>
         get() {
-            val all = openCodeModels.toList() + googleModels.toList() + antigravityModel()
+            val all = openCodeModels.toList() + googleModels.toList() + antigravityModel() + agyModel()
             return if (searchQuery.isBlank()) all else all.filter {
                 it.name.contains(searchQuery, ignoreCase = true) ||
                     it.provider.contains(searchQuery, ignoreCase = true) ||
@@ -1014,11 +1020,132 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         currentModel = model
         if (model.remoteProviderId == GoogleAuthManager.PROVIDER_ID) {
             providerPrefs.edit().putString("active_provider", GoogleAuthManager.PROVIDER_ID).apply()
+        } else if (model.remoteProviderId == AGY_PROVIDER_ID) {
+            providerPrefs.edit().putString("active_provider", AGY_PROVIDER_ID).apply()
         } else if (model.remoteProviderId == ANTIGRAVITY_PROVIDER_ID) {
             providerPrefs.edit().putString("active_provider", ANTIGRAVITY_PROVIDER_ID).apply()
         } else if (model.remoteProviderId != null) {
             providerPrefs.edit().putString("active_provider", "opencode-server").apply()
         }
+    }
+
+    private fun agyModel() = AiModel(
+        id = "agy",
+        name = "Google Antigravity (agy)",
+        contextSize = "Agent",
+        isFree = false,
+        provider = "Google Antigravity · Linux",
+        description = "Официальный Antigravity CLI во встроенном Linux, вход по ссылке",
+        remoteProviderId = AGY_PROVIDER_ID
+    )
+
+    // ---- Antigravity CLI в Linux: окно входа (живой сеанс agy) ----
+    var agyLoginOpen by mutableStateOf(false)
+    var agyLoginLog by mutableStateOf("")
+    var agyLoginUrl by mutableStateOf<String?>(null)
+    private var agySession: LinuxManager.InteractiveSession? = null
+
+    /** Запускает agy и показывает его вывод. Ссылку входа в Google открываем в браузере сразу, как только она появилась. */
+    fun startAgyLogin() {
+        agySession?.close()
+        agyLoginLog = ""
+        agyLoginUrl = null
+        agyLoginOpen = true
+        if (!linux.antigravityInstalled) {
+            agyLoginLog = "Antigravity CLI не установлен. Сначала установи его в меню → Linux."
+            return
+        }
+        agySession = linux.startInteractive(
+            "script -qec 'stty cols 500 rows 40; exec agy' /dev/null",
+            onText = { chunk ->
+                agyLoginLog = (agyLoginLog + chunk).takeLast(6000)
+                if (agyLoginUrl == null) {
+                    val m = Regex("https://[^\\s]+").findAll(agyLoginLog)
+                        .firstOrNull { it.value.contains("google") && it.range.last < agyLoginLog.length - 1 }
+                    if (m != null) {
+                        val url = m.value.trimEnd('.', ',', ')')
+                        agyLoginUrl = url
+                        openExternalUrl(url)
+                    }
+                }
+            },
+            onExit = { agyLoginLog = (agyLoginLog + "\n(agy завершился)").takeLast(6000) }
+        )
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            getApplication<Application>().startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    /** Отправляет строку в agy (код авторизации, адрес возврата, номер пункта меню). */
+    fun sendAgyInput(text: String) {
+        agySession?.send(text.trim())
+    }
+
+    fun closeAgyLogin() {
+        agySession?.close()
+        agySession = null
+        agyLoginOpen = false
+    }
+
+    private fun agyMessage(text: String, action: String? = null) = ChatMessage(
+        id = UUID.randomUUID().toString(),
+        content = text,
+        isUser = false,
+        modelName = currentModel.name,
+        actionId = action
+    )
+
+    /** Кнопка в чате: ставит Ubuntu (если ещё нет) и Antigravity CLI, пишет итог в чат. */
+    fun installAgyFromChat() {
+        val sessionId = currentSessionId
+        viewModelScope.launch {
+            deliverReply(sessionId, agyMessage("Ставлю Linux и Antigravity CLI. Это займёт несколько минут, не закрывай приложение."))
+            val result = runCatching {
+                if (!linux.installed) linux.install { }
+                linux.installAntigravity { }
+            }
+            val msg = if (result.getOrDefault(false) && linux.antigravityInstalled) {
+                agyMessage("Antigravity CLI установлен. Теперь войди в Google: нажми кнопку, открой ссылку и подтверди вход.", ACTION_AGY_LOGIN)
+            } else {
+                agyMessage("Не получилось установить: ${result.exceptionOrNull()?.message ?: "см. экран Linux в меню — там виден подробный вывод"}.", ACTION_AGY_INSTALL)
+            }
+            deliverReply(sessionId, msg)
+        }
+    }
+
+    private fun shellQuote(text: String) = "'" + text.replace("'", "'\\''") + "'"
+
+    /** Ответ Antigravity в Linux: либо текст, либо сообщение с кнопкой (установить / войти). Блокирующий вызов. */
+    private fun askAgy(prompt: String): Pair<String?, ChatMessage?> {
+        if (!linux.installed || !linux.antigravityInstalled) {
+            return null to agyMessage(
+                "Antigravity CLI ещё не установлен во встроенном Linux. Нажми кнопку — поставлю всё сам.",
+                ACTION_AGY_INSTALL
+            )
+        }
+        val lines = StringBuilder()
+        var needLogin = false
+        val code = linux.stream("agy-run ${shellQuote(prompt)}", 900, agentFolder()) { line ->
+            lines.appendLine(line)
+            val low = line.lowercase()
+            if (line.contains("accounts.google.com") || low.contains("sign in") || low.contains("not logged in") ||
+                low.contains("authenticate") || low.contains("authorization")
+            ) needLogin = true
+        }
+        val answer = lines.toString().trim()
+        if (needLogin && (code != 0 || answer.length < 400)) {
+            return null to agyMessage(
+                "Нужно войти в Google для Antigravity. Нажми кнопку: откроется ссылка входа. После входа отправь сообщение ещё раз.",
+                ACTION_AGY_LOGIN
+            )
+        }
+        return answer.ifBlank { "Antigravity ничего не ответил (код $code)." } to null
     }
 
     /** Google Antigravity Agent: запросы идут на твой шлюз (адрес и токен — в «Провайдеры»). */
@@ -1107,23 +1234,73 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         googleSignedIn = false
     }
 
-    /** Сообщение с кнопкой входа через Google (или с инструкцией, если OAuth-клиент не настроен в сборке). */
+    /**
+     * Сообщение с кнопкой входа: если в сборке есть OAuth-клиент — вход через Google,
+     * иначе — получение ключа Gemini в Google AI Studio (тоже вход через Google, но без своего Cloud-проекта).
+     */
     private fun googleLoginPrompt(): ChatMessage {
-        val text = if (!googleAuth.isConfigured) {
-            "Вход через Google пока не настроен в этой сборке: не указан OAuth Client ID. " +
-                "Создай клиент «Desktop app» в Google Cloud, включи Generative Language API " +
-                "и задай googleOauthClientId / googleOauthClientSecret в gradle.properties."
-        } else {
+        val oauth = googleAuth.isConfigured
+        val text = if (oauth) {
             "Чтобы писать с моделями Google, войди в свой аккаунт Google. Нажми кнопку ниже, " +
                 "войди в браузере и вернись в YouCode."
+        } else {
+            "Чтобы писать с Gemini, нужен вход через Google. Нажми кнопку: откроется Google AI Studio. " +
+                "Войди в аккаунт, нажми «Create API key», скопируй ключ и вернись сюда: появится поле, куда его вставить."
         }
         return ChatMessage(
             id = UUID.randomUUID().toString(),
             content = text,
             isUser = false,
             modelName = currentModel.name,
-            actionId = if (googleAuth.isConfigured) ACTION_GOOGLE_LOGIN else null
+            actionId = if (oauth) ACTION_GOOGLE_LOGIN else ACTION_GEMINI_KEY
         )
+    }
+
+    var showGeminiKeyDialog by mutableStateOf(false)
+
+    /** Открывает страницу ключей Google AI Studio (вход через Google) и показывает поле для вставки ключа. */
+    fun openGeminiKeyPage() {
+        runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            getApplication<Application>().startActivity(intent)
+        }
+        showGeminiKeyDialog = true
+    }
+
+    /** Сохраняет ключ Gemini, проверяет его запросом списка моделей и сообщает результат в чат. */
+    fun saveGeminiKey(rawKey: String) {
+        val key = rawKey.trim()
+        showGeminiKeyDialog = false
+        if (key.length < 20 || key.any { it.isWhitespace() }) {
+            return
+        }
+        val sessionId = currentSessionId
+        viewModelScope.launch {
+            googleAuth.saveApiKey(key)
+            val check = withContext(Dispatchers.IO) { runCatching { googleAuth.listModels() } }
+            val reply = if (check.isSuccess) {
+                googleSignedIn = true
+                refreshGoogleModels()
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    content = "Ключ принят. Теперь отправь сообщение ещё раз — отвечу выбранной моделью Google.",
+                    isUser = false,
+                    modelName = currentModel.name
+                )
+            } else {
+                googleAuth.clearApiKey()
+                googleSignedIn = googleAuth.isSignedIn
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    content = "Google не принял ключ: ${check.exceptionOrNull()?.message ?: "неизвестная ошибка"}",
+                    isUser = false,
+                    modelName = currentModel.name,
+                    actionId = ACTION_GEMINI_KEY
+                )
+            }
+            deliverReply(sessionId, reply)
+        }
     }
 
     fun addAttachment(file: AttachedFile) {
@@ -1226,7 +1403,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val outputDirectory = agentFolder()
                 val outputSnapshot = withContext(Dispatchers.IO) { snapshotWorkspaceFiles(outputDirectory) }
 
-                val reply: Pair<String, List<AttachedFile>> = if (providerId == GoogleAuthManager.PROVIDER_ID) {
+                val reply: Pair<String, List<AttachedFile>> = if (providerId == AGY_PROVIDER_ID) {
+                    val answer = withContext(Dispatchers.IO) { runCatching { askAgy(text) } }
+                    answer.exceptionOrNull()?.rethrowIfCancelled()
+                    val prompt = answer.getOrNull()?.second
+                    if (prompt != null) {
+                        deliverReply(sessionId, prompt)
+                        return@launch
+                    }
+                    (answer.getOrNull()?.first
+                        ?: "Ошибка Antigravity: ${answer.exceptionOrNull()?.message ?: "не удалось выполнить запрос"}") to emptyList()
+                } else if (providerId == GoogleAuthManager.PROVIDER_ID) {
                     if (!googleAuth.isSignedIn) {
                         // Первое сообщение без входа: вместо ответа даём кнопку входа через Google.
                         deliverReply(sessionId, googleLoginPrompt())

@@ -42,6 +42,13 @@ data class ChatStep(
 /** Кнопка под сообщением ассистента: войти через Google (модели Google). */
 const val ACTION_GOOGLE_LOGIN = "google_login"
 
+/** Кнопка под сообщением: открыть Google AI Studio за ключом Gemini и вставить его. */
+const val ACTION_GEMINI_KEY = "gemini_key"
+
+/** Кнопки под сообщением: установить Antigravity CLI в Linux / войти в Antigravity по ссылке. */
+const val ACTION_AGY_INSTALL = "agy_install"
+const val ACTION_AGY_LOGIN = "agy_login"
+
 data class ChatMessage(
     val id: String,
     val content: String,

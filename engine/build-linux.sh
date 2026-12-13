@@ -38,6 +38,7 @@ fetch_deb() {
 
 fetch_deb proot
 fetch_deb libtalloc
+fetch_deb libandroid-shmem
 
 PREFIX_DIR="data/data/com.termux/files/usr"
 cp "x-proot/$PREFIX_DIR/bin/proot" "$TARGET_DIR/libproot.so"
@@ -48,7 +49,26 @@ cp "x-proot/$PREFIX_DIR/libexec/proot/loader" "$TARGET_DIR/libproot-loader.so"
 TALLOC=$(ls x-libtalloc/$PREFIX_DIR/lib/libtalloc.so.* 2>/dev/null | head -n 1)
 [ -n "$TALLOC" ] || { echo "libtalloc не найден в пакете" >&2; exit 1; }
 cp "$TALLOC" "$TARGET_DIR/libtalloc.so"
+
+# libandroid-shmem: proot из Termux требует её (без неё: «library libandroid-shmem.so not found»).
+cp "x-libandroid-shmem/$PREFIX_DIR/lib/libandroid-shmem.so" "$TARGET_DIR/libandroid-shmem.so"
 chmod 755 "$TARGET_DIR/libproot.so" "$TARGET_DIR/libproot-loader.so"
 
+# Проверяем, что все зависимости proot учтены, иначе на телефоне будет CANNOT LINK EXECUTABLE.
+log "Зависимости proot:"
+NEEDED=$(readelf -d "$TARGET_DIR/libproot.so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+echo "$NEEDED"
+MISSING=""
+for lib in $NEEDED; do
+    case "$lib" in
+        libc.so|libm.so|libdl.so|liblog.so|libz.so|libtalloc.so.2|libandroid-shmem.so) ;;
+        *) MISSING="$MISSING $lib" ;;
+    esac
+done
+if [ -n "$MISSING" ]; then
+    echo "Для proot нужны ещё библиотеки:$MISSING (добавь их пакет в fetch_deb)" >&2
+    exit 1
+fi
+
 log "Готово:"
-ls -la "$TARGET_DIR"/libproot.so "$TARGET_DIR"/libproot-loader.so "$TARGET_DIR"/libtalloc.so
+ls -la "$TARGET_DIR"/libproot.so "$TARGET_DIR"/libproot-loader.so "$TARGET_DIR"/libtalloc.so "$TARGET_DIR"/libandroid-shmem.so

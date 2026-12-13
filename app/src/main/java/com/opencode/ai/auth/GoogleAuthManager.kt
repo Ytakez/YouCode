@@ -45,8 +45,21 @@ class GoogleAuthManager(context: Context) {
     /** В этой сборке указан OAuth Client ID. */
     val isConfigured: Boolean get() = clientId.isNotBlank()
 
-    val isSignedIn: Boolean get() = prefs.getString("refresh_token", "").orEmpty().isNotBlank()
-    val email: String get() = prefs.getString("email", "").orEmpty()
+    private val hasOAuth: Boolean get() = prefs.getString("refresh_token", "").orEmpty().isNotBlank()
+    private val apiKey: String get() = prefs.getString("api_key", "").orEmpty()
+
+    /** Есть вход через Google (OAuth) или сохранён ключ Gemini API. */
+    val isSignedIn: Boolean get() = hasOAuth || apiKey.isNotBlank()
+    val email: String get() = if (hasOAuth) prefs.getString("email", "").orEmpty() else if (apiKey.isNotBlank()) "ключ Gemini" else ""
+
+    /** Ключ Gemini API из Google AI Studio: вход через Google без своего OAuth-клиента. */
+    fun saveApiKey(key: String) {
+        prefs.edit().putString("api_key", key.trim()).apply()
+    }
+
+    fun clearApiKey() {
+        prefs.edit().remove("api_key").apply()
+    }
 
     fun signOut() {
         prefs.edit().clear().apply()
@@ -305,13 +318,15 @@ class GoogleAuthManager(context: Context) {
     }
 
     private fun geminiRequest(method: String, url: String, body: JSONObject?, track: (HttpURLConnection) -> Unit): JSONObject {
-        var token = accessToken()
+        val useKey = !hasOAuth
+        var token = if (useKey) "" else accessToken()
         repeat(2) { attempt ->
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 20000
                 readTimeout = 120000
-                setRequestProperty("Authorization", "Bearer $token")
+                if (useKey) setRequestProperty("x-goog-api-key", apiKey)
+                else setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Accept", "application/json")
                 if (body != null) {
                     doOutput = true
@@ -324,7 +339,7 @@ class GoogleAuthManager(context: Context) {
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                if (status == 401 && attempt == 0) {
+                if (status == 401 && attempt == 0 && !useKey) {
                     token = accessToken(forceRefresh = true)
                 } else if (status !in 200..299) {
                     val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()

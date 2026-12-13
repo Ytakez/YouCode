@@ -117,6 +117,10 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.opencode.ai.data.ACTION_AGY_INSTALL
+import com.opencode.ai.data.ACTION_AGY_LOGIN
+import com.opencode.ai.data.ACTION_GEMINI_KEY
+import com.opencode.ai.ui.components.AgyLoginDialog
 import com.opencode.ai.data.ACTION_GOOGLE_LOGIN
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -142,6 +146,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.LinkInteractionListener
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -160,6 +172,13 @@ fun ChatScreen(
 ) {
     var inputText by remember { mutableStateOf("") }
     var showFolderDialog by remember { mutableStateOf(false) }
+    AgyLoginDialog(viewModel)
+    if (viewModel.showGeminiKeyDialog) {
+        GeminiKeyDialog(
+            onDismiss = { viewModel.showGeminiKeyDialog = false },
+            onSave = { viewModel.saveGeminiKey(it) }
+        )
+    }
     val listState = rememberLazyListState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -456,7 +475,15 @@ val openTreeLauncher = rememberLauncherForActivityResult(
                                     fromY = 18.dp
                                 ),
                             onSaveFileClick = { file -> fileToSave = file; createDocumentLauncher.launch(file.name) },
-                            onAction = { action -> if (action == ACTION_GOOGLE_LOGIN) viewModel.startGoogleSignIn() }
+                            onAction = { action ->
+                                when (action) {
+                                    ACTION_GOOGLE_LOGIN -> viewModel.startGoogleSignIn()
+                                    ACTION_GEMINI_KEY -> viewModel.openGeminiKeyPage()
+                                    ACTION_AGY_INSTALL -> viewModel.installAgyFromChat()
+                                    ACTION_AGY_LOGIN -> viewModel.startAgyLogin()
+                                    "gemini_key_paste" -> viewModel.showGeminiKeyDialog = true
+                                }
+                            }
                         )
                     }
                     if (viewModel.isGenerating) {
@@ -1064,9 +1091,21 @@ private fun MessageBubble(
                     if (message.content.isNotBlank()) Spacer(Modifier.height(10.dp))
                 }
 
+                val messageContext = LocalContext.current
+                val linkColor = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                val linkedText = remember(message.content, linkColor) {
+                    linkifyMessage(message.content, linkColor) { url ->
+                        runCatching {
+                            messageContext.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                }
                 androidx.compose.foundation.text.selection.SelectionContainer {
                     Text(
-                        message.content,
+                        linkedText,
                         style = MaterialTheme.typography.bodyLarge,
                         color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer
                         else MaterialTheme.colorScheme.onSurface,
@@ -1074,6 +1113,33 @@ private fun MessageBubble(
                     )
                 }
 
+                if (!isUser && message.actionId == ACTION_AGY_INSTALL) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { onAction(ACTION_AGY_INSTALL) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Установить Antigravity")
+                    }
+                }
+                if (!isUser && message.actionId == ACTION_AGY_LOGIN) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { onAction(ACTION_AGY_LOGIN) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Войти в Antigravity")
+                    }
+                }
+                if (!isUser && message.actionId == ACTION_GEMINI_KEY) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { onAction(ACTION_GEMINI_KEY) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Войти через Google и получить ключ")
+                    }
+                    TextButton(
+                        onClick = { onAction("gemini_key_paste") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("У меня уже есть ключ")
+                    }
+                }
                 if (!isUser && message.actionId == ACTION_GOOGLE_LOGIN) {
                     Spacer(Modifier.height(12.dp))
                     Button(
@@ -1602,3 +1668,54 @@ private val thinkingLevels = listOf(
     ThinkingLevel("high", "Высокий", "Тщательный разбор по шагам", Icons.Outlined.Psychology),
     ThinkingLevel("extreme", "Экстремальный", "Максимально глубокий анализ", Icons.Outlined.AutoAwesome)
 )
+
+
+@Composable
+private fun GeminiKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var key by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ключ Gemini") },
+        text = {
+            Column {
+                Text("Вставь ключ, который ты создал в Google AI Studio (обычно начинается с AIza…).")
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    singleLine = true,
+                    label = { Text("API key") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(key) }, enabled = key.trim().length >= 20) { Text("Сохранить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+
+private val urlRegex = Regex("""https?://[^\s<>"'«»]+""")
+
+/** Делает ссылки в тексте сообщения нажимаемыми (долгое нажатие по-прежнему выделяет текст). */
+private fun linkifyMessage(text: String, color: androidx.compose.ui.graphics.Color, onOpen: (String) -> Unit): AnnotatedString =
+    buildAnnotatedString {
+        var last = 0
+        for (m in urlRegex.findAll(text)) {
+            val raw = m.value
+            val url = raw.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
+            if (url.length < 10) continue
+            append(text.substring(last, m.range.first))
+            withLink(
+                LinkAnnotation.Url(
+                    url,
+                    TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline)),
+                    LinkInteractionListener { onOpen(url) }
+                )
+            ) { append(url) }
+            last = m.range.first + url.length
+        }
+        append(text.substring(last))
+    }

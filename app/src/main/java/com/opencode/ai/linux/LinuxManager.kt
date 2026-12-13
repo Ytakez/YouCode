@@ -223,10 +223,10 @@ class LinuxManager(context: Context) {
     }
 
     /** Строки вывода команды приходят в [onLine] по мере появления; возвращает код выхода (-1 при таймауте). */
-    fun stream(command: String, timeoutSec: Long, onLine: (String) -> Unit): Int {
+    fun stream(command: String, timeoutSec: Long, workDir: File? = null, onLine: (String) -> Unit): Int {
         writeScript()
         val process = ProcessBuilder("/system/bin/sh", script.absolutePath, command)
-            .directory(appContext.filesDir)
+            .directory(workDir?.takeIf { it.isDirectory } ?: appContext.filesDir)
             .redirectErrorStream(true)
             .start()
         val readerThread = Thread {
@@ -240,6 +240,38 @@ class LinuxManager(context: Context) {
         }
         readerThread.join(2000)
         return if (done) process.exitValue() else -1
+    }
+
+    /** Живой сеанс программы в Linux: читаем вывод кусками, пишем ввод (например, код авторизации). */
+    class InteractiveSession internal constructor(private val process: Process) {
+        val alive: Boolean get() = process.isAlive
+        fun send(line: String) {
+            runCatching { process.outputStream.apply { write((line + "\n").toByteArray(Charsets.UTF_8)); flush() } }
+        }
+        fun close() { process.destroyForcibly() }
+    }
+
+    /** Запускает [command] в Linux и отдаёт очищенный от управляющих последовательностей вывод в [onText]. */
+    fun startInteractive(command: String, onText: (String) -> Unit, onExit: () -> Unit): InteractiveSession {
+        writeScript()
+        val process = ProcessBuilder("/system/bin/sh", script.absolutePath, command)
+            .directory(appContext.filesDir)
+            .redirectErrorStream(true)
+            .start()
+        Thread {
+            val buf = ByteArray(4096)
+            val ansi = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]|\u001B\\][^\u0007]*\u0007|\u001B[()][A-Za-z0-9]")
+            runCatching {
+                while (true) {
+                    val n = process.inputStream.read(buf)
+                    if (n < 0) break
+                    val text = String(buf, 0, n, Charsets.UTF_8).replace(ansi, "").replace("\r\n", "\n").replace("\r", "")
+                    if (text.isNotEmpty()) onText(text)
+                }
+            }
+            onExit()
+        }.start()
+        return InteractiveSession(process)
     }
 
     /** Удаляет установленный Linux (образ и все его файлы). */

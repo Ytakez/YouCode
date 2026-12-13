@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.opencode.ai.ui.components.AgyLoginDialog
 import com.opencode.ai.viewmodel.ChatViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -46,6 +47,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun LinuxScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
     val linux = viewModel.linux
+    AgyLoginDialog(viewModel)
     val scope = rememberCoroutineScope()
     var installed by remember { mutableStateOf(linux.installed) }
     var busy by remember { mutableStateOf(false) }
@@ -212,21 +214,9 @@ fun LinuxScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                             ) { Text(if (agyBusy) "Устанавливаю…" else "Установить Antigravity CLI") }
                         } else {
                             Button(
-                                onClick = {
-                                    agyBusy = true
-                                    agyLog = "Запускаю agy, жду ссылку входа…\n"
-                                    scope.launch {
-                                        runCatching {
-                                            linux.signInAntigravity { line ->
-                                                agyLog = (agyLog + line + "\n").takeLast(3000)
-                                            }
-                                        }.onFailure { agyLog += "\nОшибка: ${it.message}" }
-                                        agyBusy = false
-                                    }
-                                },
-                                enabled = !agyBusy,
+                                onClick = { viewModel.startAgyLogin() },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (agyBusy) "Жду входа…" else "Войти в Google / проверить") }
+                            ) { Text("Войти в Antigravity по ссылке") }
                         }
                         if (agyLog.isNotBlank()) {
                             SelectionContainer {
