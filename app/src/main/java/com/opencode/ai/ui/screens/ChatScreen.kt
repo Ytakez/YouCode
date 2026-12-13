@@ -280,7 +280,7 @@ val openTreeLauncher = rememberLauncherForActivityResult(
                                 input.use { it.copyTo(out) }
                             }
                             file.uri?.scheme == "file" -> {
-                                val sourceUriFile = file.uri?.path?.let(::java.io.File)
+                                val sourceUriFile = file.uri?.path?.let { java.io.File(it) }
                                     ?.takeIf { it.isFile } ?: error("Исходный файл не найден")
                                 sourceUriFile.inputStream().use { it.copyTo(out) }
                             }
