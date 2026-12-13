@@ -60,7 +60,8 @@ jobs:
           ls -lh "$SO"
 
       - name: Add Linux runtime (proot from Termux)
-        run: sh engine/build-linux.sh || echo "::warning::proot не добавлен: раздел Linux в приложении будет недоступен"
+        run: |
+          sh engine/build-linux.sh || echo "::warning::proot не добавлен: раздел Linux в приложении будет недоступен"
 
       - name: Build Debug APK
         env:
