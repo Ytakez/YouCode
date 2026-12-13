@@ -51,7 +51,7 @@ import com.opencode.ai.viewmodel.ChatViewModel
 import kotlinx.coroutines.launch
 
 enum class Screen {
-    CHAT, PROVIDERS, SKILLS_MCP, SETTINGS, PROFILE
+    CHAT, PROVIDERS, SKILLS_MCP, LINUX, SETTINGS, PROFILE
 }
 
 @Composable
@@ -121,6 +121,10 @@ fun MainScreen(viewModel: ChatViewModel, profile: ProfileStore? = null, onSignOu
                     scope.launch { drawerState.close() }
                     currentScreen = Screen.SKILLS_MCP
                 },
+                onLinuxClick = {
+                    scope.launch { drawerState.close() }
+                    currentScreen = Screen.LINUX
+                },
                 onSignOut = onSignOut?.let {
                     {
                         scope.launch { drawerState.close() }
@@ -173,6 +177,7 @@ fun MainScreen(viewModel: ChatViewModel, profile: ProfileStore? = null, onSignOu
                         viewModel = viewModel
                     )
                     Screen.SKILLS_MCP -> SkillsMcpScreen(onBack = { currentScreen = Screen.CHAT })
+                    Screen.LINUX -> LinuxScreen(viewModel = viewModel, onBack = { currentScreen = Screen.CHAT })
                     Screen.SETTINGS -> SettingsScreen(onBack = { currentScreen = Screen.CHAT }, viewModel = viewModel, onSignOut = onSignOut)
                     Screen.PROFILE -> if (profile != null) ProfileScreen(store = profile, onBack = { currentScreen = Screen.CHAT })
                 }

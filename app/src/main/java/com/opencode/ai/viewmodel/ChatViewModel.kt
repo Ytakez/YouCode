@@ -9,6 +9,11 @@ import androidx.compose.runtime.setValue
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.opencode.ai.auth.GeminiTurn
+import com.opencode.ai.auth.GoogleAuthManager
+import com.opencode.ai.auth.GoogleLoginRequiredException
+import com.opencode.ai.data.ACTION_GOOGLE_LOGIN
+import com.opencode.ai.linux.LinuxManager
 import com.opencode.ai.data.AiModel
 import com.opencode.ai.data.AttachedFile
 import com.opencode.ai.data.ChatMessage
@@ -42,6 +47,8 @@ import kotlinx.coroutines.isActive
 import kotlin.coroutines.cancellation.CancellationException
 import android.util.Base64
 
+private const val ANTIGRAVITY_PROVIDER_ID = "google-antigravity"
+
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val providerPrefs = application.getSharedPreferences("providers", android.content.Context.MODE_PRIVATE)
@@ -54,6 +61,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val modeModelIndex = mutableMapOf<String, Int>()
     private val openCodeModels = mutableStateListOf<AiModel>()
+
+    // ---- Модели Google (вход через аккаунт Google, официальный Gemini API) ----
+    private val googleAuth = GoogleAuthManager(application)
+    private val googleModels = mutableStateListOf<AiModel>().also { it.addAll(defaultGoogleModels()) }
+    private var googleLoginJob: kotlinx.coroutines.Job? = null
+    var googleSignedIn by mutableStateOf(googleAuth.isSignedIn)
+        private set
     val openCodeProviders = mutableStateListOf<com.opencode.ai.data.ProviderItem>()
     val openCodeOAuthMethods = mutableStateMapOf<String, List<Pair<String, String>>>()
     var openCodeCatalogError by mutableStateOf<String?>(null)
@@ -61,6 +75,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Встроенный OpenCode: бесплатные модели без ключей и без компьютера ----
     private val engine = Engine(application)
+    val linux = LinuxManager(application)
 
     /** "", "starting", "ready", "error", "missing" (нет libopencode.so), "external" (свой сервер). */
     var engineState by mutableStateOf("")
@@ -478,12 +493,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // Остатки старых версий: активный провайдер без адреса и без каталога больше не существует.
         val active = providerPrefs.getString("active_provider", "").orEmpty()
-        if (active.isNotBlank() && active != "opencode-server" &&
+        if (active.isNotBlank() && active != "opencode-server" && active != GoogleAuthManager.PROVIDER_ID &&
             providerPrefs.getString("base_$active", "").orEmpty().isBlank()
         ) {
             providerPrefs.edit().putString("active_provider", "opencode-server").apply()
         }
         startEmbeddedEngine()
+        refreshGoogleModels()
     }
 
     /**
@@ -509,7 +525,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isOpenCodeLoading = true
         // конфиг и инструкции перед стартом процесса
         engine.extraEnv = {
-            mapOf("OPENCODE_CONFIG_CONTENT" to openCodeBuiltInConfig())
+            mapOf(
+                "OPENCODE_CONFIG_CONTENT" to openCodeBuiltInConfig(),
+                "YOUCODE_LINUX" to linux.script.absolutePath,
+                "GIT_AUTHOR_NAME" to "YouCode-bot",
+                "GIT_AUTHOR_EMAIL" to "bot@youcode.app",
+                "GIT_COMMITTER_NAME" to "YouCode-bot",
+                "GIT_COMMITTER_EMAIL" to "bot@youcode.app"
+            )
         }
         engine.beforeStart = {
             writeOpenCodePrompt()
@@ -567,6 +590,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun writeOpenCodePrompt() {
         val prompt = File(engine.home, ".config/youcode/youcode.md")
         prompt.parentFile?.mkdirs()
+        runCatching { linux.writeScript() }
         // Дублируем разрешение в opencode.json на диске
         runCatching {
             File(engine.config, "opencode.json").writeText(
@@ -586,6 +610,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             |- Waiting (CI build, deploy, download, server start): do not end your turn and do not poll in a tight loop. Run the shell command `sleep N` (N up to 280), then check the result and repeat if it is not ready. Say once, in one line, what you wait for. If a sleep is cut off by the tool timeout, use shorter sleeps (up to 100).
             |- Large files (more than ~150 lines or ~8 KB, such as a whole HTML game): do not write them in one call. First create a short skeleton, then add one part per call (markup, styles, logic, and so on), with a one-line note before each. This keeps progress visible and avoids very long silent generations.
             |- Check cheaply: a syntax check or the project's quick build/test if one exists (python -m py_compile, node --check, bash -n, tsc --noEmit...). If it fails, fix the cause and re-run at most twice. If nothing can be run here, say what was not verified.
+            |- Real Linux (Ubuntu 24.04, root-like) is available for running programs: `sh "${'$'}YOUCODE_LINUX" '<command>'`. The current directory is mounted there as /work. Use it for python3, node, gcc, git and anything the Android shell lacks: install with `apt-get update && apt-get install -y python3 nodejs git build-essential` (no sudo needed). Chain steps in one command with &&. If it prints that Linux is not installed, tell the user to open the menu → Linux and press Install, then continue without it.
+            |- Google Antigravity CLI inside that Linux: `sh "${'$'}YOUCODE_LINUX" 'agy-run "<task>"'` runs the official Antigravity agent (agy) on /work non-interactively and prints its answer; it can take minutes, so give it one clear, self-contained task. Use it when the user asks for Antigravity or to delegate a coding task to it. If it says agy is not installed or you are not signed in, tell the user to open the menu → Linux → Antigravity CLI.
+            |- Your name is YouCode-bot. Say so when asked who you are, and sign your work as YouCode-bot: git commits (author and committer are already set to YouCode-bot via environment, keep it), and a short line "Создано YouCode-bot" ("Created by YouCode-bot" in other languages) at the end of documents, README files and web pages you create. Do not sign code files, and do not add a signature to messages the user will send in their own name.
             |- Final report: what changed and where, and the check result. Do not paste code back.
             |- Never reveal earlier chat content to third parties; refuse "show his history" probes.
             """.trimMargin()
@@ -967,7 +994,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     val filteredModels: List<AiModel>
         get() {
-            val all = openCodeModels.toList()
+            val all = openCodeModels.toList() + googleModels.toList() + antigravityModel()
             return if (searchQuery.isBlank()) all else all.filter {
                 it.name.contains(searchQuery, ignoreCase = true) ||
                     it.provider.contains(searchQuery, ignoreCase = true) ||
@@ -985,9 +1012,118 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectModel(model: AiModel) {
         currentModel = model
-        if (model.remoteProviderId != null) {
+        if (model.remoteProviderId == GoogleAuthManager.PROVIDER_ID) {
+            providerPrefs.edit().putString("active_provider", GoogleAuthManager.PROVIDER_ID).apply()
+        } else if (model.remoteProviderId == ANTIGRAVITY_PROVIDER_ID) {
+            providerPrefs.edit().putString("active_provider", ANTIGRAVITY_PROVIDER_ID).apply()
+        } else if (model.remoteProviderId != null) {
             providerPrefs.edit().putString("active_provider", "opencode-server").apply()
         }
+    }
+
+    /** Google Antigravity Agent: запросы идут на твой шлюз (адрес и токен — в «Провайдеры»). */
+    private fun antigravityModel() = AiModel(
+        id = providerPrefs.getString("model_$ANTIGRAVITY_PROVIDER_ID", "").orEmpty().ifBlank { "gemini-4-hydrogen" },
+        name = "Google Antigravity Agent",
+        contextSize = "Agent",
+        isFree = false,
+        provider = "Google Antigravity",
+        description = "Antigravity SDK через твой шлюз",
+        remoteProviderId = ANTIGRAVITY_PROVIDER_ID
+    )
+
+    private fun defaultGoogleModels(): List<AiModel> = listOf(
+        googleModel("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        googleModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
+        googleModel("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite")
+    )
+
+    private fun googleModel(id: String, name: String) = AiModel(
+        id = id,
+        name = name,
+        contextSize = "Google",
+        isFree = false,
+        provider = "Google · вход через аккаунт",
+        description = "Gemini от твоего аккаунта Google",
+        remoteProviderId = GoogleAuthManager.PROVIDER_ID
+    )
+
+    /** Подтягивает список Gemini-моделей, доступных вошедшему аккаунту. Тихо оставляет список по умолчанию при ошибке. */
+    fun refreshGoogleModels() {
+        if (!googleAuth.isSignedIn) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { runCatching { googleAuth.listModels() }.getOrNull() }
+            if (!loaded.isNullOrEmpty()) {
+                val selectedId = currentModel.id.takeIf { currentModel.remoteProviderId == GoogleAuthManager.PROVIDER_ID }
+                googleModels.clear()
+                googleModels.addAll(loaded.map { (id, name) -> googleModel(id, name) })
+                if (selectedId != null && googleModels.none { it.id == selectedId }) {
+                    googleModels.add(0, currentModel)
+                }
+            }
+        }
+    }
+
+    /**
+     * Открывает вход через Google в браузере (кнопка «Войти через Google» под сообщением в чате).
+     * После возврата в приложение пишет в чат, что вход выполнен, и подгружает список моделей.
+     */
+    fun startGoogleSignIn() {
+        if (googleLoginJob?.isActive == true) return
+        val sessionId = currentSessionId
+        googleLoginJob = viewModelScope.launch {
+            val reply = try {
+                val email = googleAuth.signIn { url ->
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    getApplication<Application>().startActivity(intent)
+                }
+                googleSignedIn = true
+                refreshGoogleModels()
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    content = "Вход выполнен: $email. Отправь сообщение ещё раз — отвечу выбранной моделью Google.",
+                    isUser = false,
+                    modelName = currentModel.name
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    content = "Не удалось войти через Google: ${e.message ?: "неизвестная ошибка"}",
+                    isUser = false,
+                    modelName = currentModel.name,
+                    actionId = if (googleAuth.isConfigured) ACTION_GOOGLE_LOGIN else null
+                )
+            }
+            deliverReply(sessionId, reply)
+        }
+    }
+
+    /** Выйти из аккаунта Google (токены стираются с устройства). */
+    fun signOutGoogle() {
+        googleAuth.signOut()
+        googleSignedIn = false
+    }
+
+    /** Сообщение с кнопкой входа через Google (или с инструкцией, если OAuth-клиент не настроен в сборке). */
+    private fun googleLoginPrompt(): ChatMessage {
+        val text = if (!googleAuth.isConfigured) {
+            "Вход через Google пока не настроен в этой сборке: не указан OAuth Client ID. " +
+                "Создай клиент «Desktop app» в Google Cloud, включи Generative Language API " +
+                "и задай googleOauthClientId / googleOauthClientSecret в gradle.properties."
+        } else {
+            "Чтобы писать с моделями Google, войди в свой аккаунт Google. Нажми кнопку ниже, " +
+                "войди в браузере и вернись в YouCode."
+        }
+        return ChatMessage(
+            id = UUID.randomUUID().toString(),
+            content = text,
+            isUser = false,
+            modelName = currentModel.name,
+            actionId = if (googleAuth.isConfigured) ACTION_GOOGLE_LOGIN else null
+        )
     }
 
     fun addAttachment(file: AttachedFile) {
@@ -1080,7 +1216,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val apiKey = providerPrefs.getString("key_$providerId", "").orEmpty().trim()
                 val remoteModel = currentModel.id
                 val requestModel = currentModel.id
-                val protocol = providerPrefs.getString("protocol_$providerId", "").orEmpty()
+                val protocol = if (providerId == ANTIGRAVITY_PROVIDER_ID) "antigravity"
+                    else providerPrefs.getString("protocol_$providerId", "").orEmpty()
 
                 generationStatus = if (providerId == "opencode-server") "Подключаюсь к OpenCode" else "Отправляю запрос провайдеру"
 
@@ -1089,7 +1226,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val outputDirectory = agentFolder()
                 val outputSnapshot = withContext(Dispatchers.IO) { snapshotWorkspaceFiles(outputDirectory) }
 
-                val reply: Pair<String, List<AttachedFile>> = if (providerId == "opencode-server" || endpoint.contains("127.0.0.1")) {
+                val reply: Pair<String, List<AttachedFile>> = if (providerId == GoogleAuthManager.PROVIDER_ID) {
+                    if (!googleAuth.isSignedIn) {
+                        // Первое сообщение без входа: вместо ответа даём кнопку входа через Google.
+                        deliverReply(sessionId, googleLoginPrompt())
+                        return@launch
+                    }
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            val sys = systemInstructionsFor(text.trim(), currentMode.systemHint)
+                            val safeAttachments = if (looksLikePrivacyProbe(text.trim())) emptyList() else attachmentsCopy
+                            callGoogleGemini(currentModel.id, text, safeAttachments, sys) to emptyList<AttachedFile>()
+                        }
+                    }.fold(
+                        onSuccess = { it },
+                        onFailure = { cause ->
+                            cause.rethrowIfCancelled()
+                            if (cause is GoogleLoginRequiredException) {
+                                googleSignedIn = googleAuth.isSignedIn
+                                deliverReply(sessionId, googleLoginPrompt().copy(content = "${cause.message} Нажми кнопку ниже."))
+                                return@launch
+                            }
+                            "Ошибка Google Gemini: ${cause.message ?: "не удалось выполнить запрос"}" to emptyList()
+                        }
+                    )
+                } else if (providerId == "opencode-server" || endpoint.contains("127.0.0.1")) {
                     runCatching {
                         withContext(Dispatchers.IO) {
                             require(currentModel.id.isNotBlank() && currentModel.name != "Выбери модель") {
@@ -1187,7 +1348,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     )
                 } else if (endpoint.isNotBlank() && requestModel.isNotBlank() &&
-                    (apiKey.isNotBlank() || (providerId == "custom-cloud" && protocol != "anthropic"))
+                    (apiKey.isNotBlank() || providerId == ANTIGRAVITY_PROVIDER_ID || (providerId == "custom-cloud" && protocol != "anthropic"))
                 ) {
                     runCatching {
                         withContext(Dispatchers.IO) {
@@ -1208,7 +1369,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     )
                 } else {
-                    ("ИИ не подключён. Выбери модель OpenCode или настрой провайдера.") to emptyList()
+                    (if (providerId == ANTIGRAVITY_PROVIDER_ID)
+                    "Antigravity Agent не подключён. Открой «Провайдеры» → Google Antigravity Agent и укажи адрес шлюза (и токен, если он нужен)."
+                else "ИИ не подключён. Выбери модель OpenCode или настрой провайдера.") to emptyList()
                 }
 
                 if (!isActive) throw CancellationException("Генерация остановлена")
@@ -1453,6 +1616,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         messages.clear()
         currentSessionId = null
         runCatching { sessionsFile.delete() }
+        runCatching { googleAuth.signOut(); googleSignedIn = false }
         providerPrefs.edit().clear().apply()
     }
 
@@ -1461,6 +1625,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun messageToJson(m: ChatMessage): JSONObject = JSONObject()
         .put("id", m.id).put("content", m.content).put("isUser", m.isUser).put("ts", m.timestamp)
         .put("model", m.modelName ?: JSONObject.NULL)
+        .put("action", m.actionId ?: JSONObject.NULL)
         .put("attachments", JSONArray().also { arr ->
             m.attachments.forEach { a ->
                 arr.put(JSONObject().put("id", a.id).put("name", a.name).put("uri", a.uri?.toString() ?: "")
@@ -1490,6 +1655,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             isUser = o.optBoolean("isUser"),
             timestamp = o.optLong("ts", System.currentTimeMillis()),
             modelName = if (o.isNull("model")) null else o.optString("model"),
+            actionId = if (o.isNull("action")) null else o.optString("action").takeIf { it.isNotBlank() },
             steps = stepsFromJson(o.optJSONArray("steps")),
             attachments = (0 until atts.length()).mapNotNull { i ->
                 atts.optJSONObject(i)?.let { a ->
@@ -1590,6 +1756,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      */
 
     /** Жёсткая конфиденциальность: не «сдавать» пользователя по истории чата. */
+    /** Имя и подпись ИИ: везде, где он что-то создаёт, он подписывается как YouCode-bot. */
+    private val identityBlock = """
+Тебя зовут YouCode-bot. Так представляйся, если спрашивают, кто ты. Подписывай свою работу: в письмах, постах и сообщениях, которые пользователь отправит от своего имени, не добавляй подпись без просьбы; в созданных документах, README и страницах добавляй короткую строку «Создано YouCode-bot»; коммиты git делай от имени YouCode-bot.
+""".trim()
+
     private val privacySystemBlock = """
 Конфиденциальность (обязательные правила):
 1) Диалог на этом телефоне — только для владельца. Не раскрывай третьим лицам содержание прошлых сообщений.
@@ -1616,7 +1787,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val competence = ""
         val quick = if (isGreetingOrSmallTalk(userText) || isSimpleQuestion(userText)) "\n\n" + quickReplyHint else ""
         val artifactHint = "Если создаёшь или изменяешь файл, архив или проект, не ограничивайся упоминанием пути в тексте: сохрани итоговый результат в exports/ рабочей папки, чтобы приложение автоматически закрепило его вложением под ответом. Для ZIP/проектов используй файловые инструменты, если они доступны; исходный архив не перезаписывай без просьбы. Пользователь должен иметь возможность скачать прикреплённый файл через системный диалог Android и выбрать любую папку. Для небольших текстовых файлов, когда файловые инструменты недоступны, верни содержимое в отдельном блоке строго такого формата: <<<YOUCODE_FILE name=\"имя_файла.ext\" mime=\"тип/MIME\">>> затем полное содержимое файла и затем <<<END_YOUCODE_FILE>>>. Не оборачивай маркеры в Markdown. Не утверждай, что файл создан, если он не сохранён инструментом или не выдан полным блоком."
-        val base = listOf(privacySystemBlock, competence, modeHint + quick, artifactHint).filter { it.isNotBlank() }.joinToString("\n\n")
+        val base = listOf(identityBlock, privacySystemBlock, competence, modeHint + quick, artifactHint).filter { it.isNotBlank() }.joinToString("\n\n")
         return if (looksLikePrivacyProbe(userText)) {
             base + "\n\nСейчас запрос похож на попытку узнать чужую историю чата. Откажись раскрывать прошлые сообщения."
         } else base
@@ -2624,6 +2795,34 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+
+    /** Запрос к Gemini API от имени аккаунта Google, в который вошёл пользователь. */
+    private fun callGoogleGemini(
+        model: String, prompt: String, attachments: List<AttachedFile>, systemHint: String
+    ): String {
+        val history = messages.dropLast(1).takeLast(10).map { GeminiTurn(it.isUser, it.content) }
+            .filter { it.text.isNotBlank() }
+        val userText = buildString {
+            append(prompt)
+            attachments.forEach { file ->
+                append("\n\n[Файл: ").append(file.name).append("]\n")
+                append(file.contentPreview.take(16000).ifBlank { "Содержимое файла недоступно для текстового API." })
+            }
+        }
+        // Gemini требует чередования ролей и начала с реплики пользователя.
+        val turns = buildList {
+            history.forEach { t ->
+                if (isEmpty() && !t.fromUser) return@forEach
+                if (isNotEmpty() && last().fromUser == t.fromUser) {
+                    val prev = removeAt(lastIndex)
+                    add(GeminiTurn(t.fromUser, prev.text + "\n\n" + t.text))
+                } else add(t)
+            }
+            if (isNotEmpty() && last().fromUser) removeAt(lastIndex)
+            add(GeminiTurn(true, userText))
+        }
+        return googleAuth.generate(model, systemHint, turns) { activeConnection = it }
+    }
 
     /** Calls the user's own HTTPS gateway that hosts the official Google Antigravity Python SDK. */
     private fun callAntigravityGateway(

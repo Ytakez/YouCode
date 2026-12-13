@@ -27,6 +27,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.asImageBitmap
@@ -116,6 +117,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.opencode.ai.data.ACTION_GOOGLE_LOGIN
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import android.os.Build
@@ -280,7 +282,7 @@ val openTreeLauncher = rememberLauncherForActivityResult(
                                 input.use { it.copyTo(out) }
                             }
                             file.uri?.scheme == "file" -> {
-                                val sourceUriFile = file.uri?.path?.let { java.io.File(it) }
+                                val sourceUriFile = file.uri?.path?.let(::java.io.File)
                                     ?.takeIf { it.isFile } ?: error("Исходный файл не найден")
                                 sourceUriFile.inputStream().use { it.copyTo(out) }
                             }
@@ -452,7 +454,8 @@ val openTreeLauncher = rememberLauncherForActivityResult(
                                     fromX = if (msg.isUser) 40.dp else (-40).dp,
                                     fromY = 18.dp
                                 ),
-                            onSaveFileClick = { file -> fileToSave = file; createDocumentLauncher.launch(file.name) }
+                            onSaveFileClick = { file -> fileToSave = file; createDocumentLauncher.launch(file.name) },
+                            onAction = { action -> if (action == ACTION_GOOGLE_LOGIN) viewModel.startGoogleSignIn() }
                         )
                     }
                     if (viewModel.isGenerating) {
@@ -1018,7 +1021,8 @@ private fun EmptyChatState(onSuggestion: (String) -> Unit) {
 private fun MessageBubble(
     message: ChatMessage,
     modifier: Modifier = Modifier,
-    onSaveFileClick: (AttachedFile) -> Unit
+    onSaveFileClick: (AttachedFile) -> Unit,
+    onAction: (String) -> Unit = {}
 ) {
     val isUser = message.isUser
     Row(
@@ -1043,7 +1047,7 @@ private fun MessageBubble(
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 if (!isUser && !message.modelName.isNullOrBlank()) {
                     Text(
-                        text = message.modelName.trim(),
+                        text = "YouCode-bot · " + message.modelName.trim(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold,
@@ -1067,6 +1071,16 @@ private fun MessageBubble(
                         else MaterialTheme.colorScheme.onSurface,
                         lineHeight = 22.sp
                     )
+                }
+
+                if (!isUser && message.actionId == ACTION_GOOGLE_LOGIN) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { onAction(ACTION_GOOGLE_LOGIN) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Войти через Google")
+                    }
                 }
 
                 if (message.attachments.isNotEmpty()) {

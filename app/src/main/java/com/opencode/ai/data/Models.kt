@@ -39,6 +39,9 @@ data class ChatStep(
     val status: String = "done"
 )
 
+/** Кнопка под сообщением ассистента: войти через Google (модели Google). */
+const val ACTION_GOOGLE_LOGIN = "google_login"
+
 data class ChatMessage(
     val id: String,
     val content: String,
@@ -46,7 +49,9 @@ data class ChatMessage(
     val timestamp: Long = System.currentTimeMillis(),
     val modelName: String? = null,
     val attachments: List<AttachedFile> = emptyList(),
-    val steps: List<ChatStep> = emptyList()
+    val steps: List<ChatStep> = emptyList(),
+    /** Кнопка действия под сообщением ассистента, например "google_login" — вход через Google. */
+    val actionId: String? = null
 )
 
 data class ChatSession(

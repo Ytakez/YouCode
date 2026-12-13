@@ -4,6 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// OAuth-клиент «Desktop app» из твоего проекта Google Cloud (вход через Google для моделей Gemini).
+// Задай в ~/.gradle/gradle.properties или gradle.properties: googleOauthClientId / googleOauthClientSecret,
+// либо переменными окружения GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET (например, секретами GitHub Actions).
+fun googleOauthValue(property: String, env: String): String =
+    ((project.findProperty(property) as String?) ?: System.getenv(env) ?: "").trim().replace("\"", "")
+
 android {
     namespace = "com.opencode.ai"
     compileSdk = 35
@@ -15,13 +21,31 @@ android {
         targetSdk = 35
         buildConfigField("String", "SUPABASE_URL", "\"https://gzuzyagiqgvpeqkksaml.supabase.co\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_gXGst8Hdc4LbcdGqMF4MbA_bwAodaTr\"")
-        versionCode = 24
-        versionName = "1.5.0"
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"${googleOauthValue("googleOauthClientId", "GOOGLE_OAUTH_CLIENT_ID")}\"")
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_SECRET", "\"${googleOauthValue("googleOauthClientSecret", "GOOGLE_OAUTH_CLIENT_SECRET")}\"")
+        versionCode = 25
+        versionName = "1.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        // Постоянный ключ YouCode: и debug, и release подписываются им, поэтому
+        // новые версии ставятся поверх старых без удаления приложения.
+        create("stable") {
+            storeFile = rootProject.file("keystore/youcode-codesign.p12")
+            storeType = "PKCS12"
+            storePassword = "f8a727a922f0f7c4c5b333d87c182c4b"
+            keyAlias = "YouCode Code Signing"
+            keyPassword = "f8a727a922f0f7c4c5b333d87c182c4b"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("stable")
+        }
         release {
+            signingConfig = signingConfigs.getByName("stable")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

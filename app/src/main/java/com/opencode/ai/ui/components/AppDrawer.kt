@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +65,7 @@ fun AppDrawer(
     onSettingsClick: () -> Unit,
     onModelsClick: () -> Unit,
     onSkillsClick: () -> Unit = {},
+    onLinuxClick: () -> Unit = {},
     onSignOut: (() -> Unit)? = null,
     profileName: String = "",
     profileSubtitle: String = "AI workspace",
@@ -186,6 +188,11 @@ fun AppDrawer(
                 icon = Icons.Outlined.Extension,
                 label = "Скиллы и MCP",
                 onClick = onSkillsClick
+            )
+            DrawerItem(
+                icon = Icons.Outlined.Terminal,
+                label = "Linux",
+                onClick = onLinuxClick
             )
             DrawerItem(
                 icon = Icons.Outlined.Storage,
