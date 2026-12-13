@@ -282,13 +282,14 @@ val openTreeLauncher = rememberLauncherForActivityResult(
                                 input.use { it.copyTo(out) }
                             }
                             file.uri?.scheme == "file" -> {
-                                val sourceUriFile = file.uri?.path?.let(::java.io.File)
+                                val sourceUriFile = file.uri.path?.let { java.io.File(it) }
                                     ?.takeIf { it.isFile } ?: error("Исходный файл не найден")
                                 sourceUriFile.inputStream().use { it.copyTo(out) }
                             }
                             else -> out.write(file.contentPreview.toByteArray(Charsets.UTF_8))
                         }
-                    } != null
+                        true
+                    } ?: false
                 }.getOrDefault(false)
             }
             android.widget.Toast.makeText(

@@ -2800,7 +2800,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun callGoogleGemini(
         model: String, prompt: String, attachments: List<AttachedFile>, systemHint: String
     ): String {
-        val history = messages.dropLast(1).takeLast(10).map { GeminiTurn(it.isUser, it.content) }
+        val history: List<GeminiTurn> = messages.dropLast(1).takeLast(10).map { GeminiTurn(it.isUser, it.content) }
             .filter { it.text.isNotBlank() }
         val userText = buildString {
             append(prompt)
@@ -2810,7 +2810,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         // Gemini требует чередования ролей и начала с реплики пользователя.
-        val turns = buildList {
+        val turns = buildList<GeminiTurn> {
             history.forEach { t ->
                 if (isEmpty() && !t.fromUser) return@forEach
                 if (isNotEmpty() && last().fromUser == t.fromUser) {
