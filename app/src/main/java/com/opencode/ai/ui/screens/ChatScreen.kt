@@ -262,7 +262,7 @@ val openTreeLauncher = rememberLauncherForActivityResult(
     // Какой файл человек нажал: раньше сохранялся «последний файл в чате», а у картинок — текст-описание вместо самой картинки.
     var fileToSave by remember { mutableStateOf<AttachedFile?>(null) }
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+        contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
         val file = fileToSave
         fileToSave = null
@@ -270,10 +270,22 @@ val openTreeLauncher = rememberLauncherForActivityResult(
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    val source = file.localPath?.let { java.io.File(it) }?.takeIf { it.isFile }
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        if (source != null) source.inputStream().use { it.copyTo(out) }
-                        else out.write(file.contentPreview.toByteArray(Charsets.UTF_8))
+                        val source = file.localPath?.let { java.io.File(it) }?.takeIf { it.isFile }
+                        when {
+                            source != null -> source.inputStream().use { it.copyTo(out) }
+                            file.uri != null && file.uri.scheme != "file" -> {
+                                val input = context.contentResolver.openInputStream(file.uri)
+                                    ?: error("Не удалось открыть исходный файл")
+                                input.use { it.copyTo(out) }
+                            }
+                            file.uri?.scheme == "file" -> {
+                                val sourceUriFile = file.uri?.path?.let(::java.io.File)
+                                    ?.takeIf { it.isFile } ?: error("Исходный файл не найден")
+                                sourceUriFile.inputStream().use { it.copyTo(out) }
+                            }
+                            else -> out.write(file.contentPreview.toByteArray(Charsets.UTF_8))
+                        }
                     } != null
                 }.getOrDefault(false)
             }
@@ -605,19 +617,6 @@ val openTreeLauncher = rememberLauncherForActivityResult(
                                 onClick = {
                                     showPlusMenu = false
                                     openDocumentLauncher.launch(arrayOf("*/*"))
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Сгенерировать изображение") },
-                                leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
-                                onClick = {
-                                    showPlusMenu = false
-                                    if (inputText.isBlank()) inputText = "Нарисуй "
-                                    else if (!inputText.lowercase().contains("нарисуй") &&
-                                        !inputText.lowercase().contains("сгенерируй")
-                                    ) {
-                                        inputText = "Нарисуй: $inputText"
-                                    }
                                 }
                             )
                         }
@@ -1158,7 +1157,7 @@ private fun FileChip(file: AttachedFile, onClick: () -> Unit) {
                 Text(file.name, style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (file.isSavedByAi) {
-                    Text("Нажми, чтобы сохранить", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Прикреплён · нажми, чтобы скачать", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 } else if (file.sizeBytes > 0) {
                     Text(formatSize(file.sizeBytes), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)

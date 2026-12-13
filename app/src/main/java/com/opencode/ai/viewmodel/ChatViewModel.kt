@@ -1084,6 +1084,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                 generationStatus = if (providerId == "opencode-server") "Подключаюсь к OpenCode" else "Отправляю запрос провайдеру"
 
+                // Снимок рабочей папки до запроса: после ответа автоматически прикрепим
+                // созданные/изменённые агентом файлы к сообщению, даже если ИИ не перечислил их.
+                val outputDirectory = agentFolder()
+                val outputSnapshot = withContext(Dispatchers.IO) { snapshotWorkspaceFiles(outputDirectory) }
+
                 val reply: Pair<String, List<AttachedFile>> = if (providerId == "opencode-server" || endpoint.contains("127.0.0.1")) {
                     runCatching {
                         withContext(Dispatchers.IO) {
@@ -1138,10 +1143,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 append(attachmentsText)
                             }
 
-                            if (isImageGenerationRequest(userText)) {
-                                val img = generateImageFile(imagePromptFrom(userText))
-                                return@withContext ("Готово — вот изображение." to listOf(img))
-                            }
                             val answer = callOpenCodeServer(
                                 endpoint.ifBlank { "http://127.0.0.1:${engine.port}" },
                                 apiKey.ifBlank { engine.password },
@@ -1163,7 +1164,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                         stage.contains("Думает", ignoreCase = true) -> 7
                                         stage.contains("модел", ignoreCase = true) -> 9
                                         stage.contains("ответ", ignoreCase = true) -> 3
-                                        stage.contains("изображ", ignoreCase = true) -> 15
                                         else -> null
                                     }
                                     setGenerationStage(stage, eta)
@@ -1191,14 +1191,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     runCatching {
                         withContext(Dispatchers.IO) {
-                            if (isImageGenerationRequest(text.trim())) {
-                                val img = generateImageFile(imagePromptFrom(text.trim()))
-                                return@withContext ("Готово — вот изображение." to listOf(img))
-                            }
                             val sys = systemInstructionsFor(text.trim(), currentMode.systemHint)
                             val safeAttachments = if (looksLikePrivacyProbe(text.trim())) emptyList() else attachmentsCopy
-                            val answer = if (protocol == "anthropic") callAnthropic(endpoint, apiKey, requestModel, text, safeAttachments, sys)
-                            else callOpenAiCompatible(endpoint, apiKey, requestModel, text, safeAttachments, sys)
+                            val answer = when (protocol) {
+                                "anthropic" -> callAnthropic(endpoint, apiKey, requestModel, text, safeAttachments, sys)
+                                "antigravity" -> callAntigravityGateway(endpoint, apiKey, requestModel, text, safeAttachments, sys)
+                                else -> callOpenAiCompatible(endpoint, apiKey, requestModel, text, safeAttachments, sys)
+                            }
                             answer to emptyList<AttachedFile>()
                         }
                     }.fold(
@@ -1208,33 +1207,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             "Ошибка облачного ИИ: ${cause.message ?: "не удалось выполнить запрос"}." to emptyList()
                         }
                     )
-                } else if (isImageGenerationRequest(text.trim())) {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            val img = generateImageFile(imagePromptFrom(text.trim()))
-                            "Готово — вот изображение." to listOf(img)
-                        }
-                    }.fold(
-                        onSuccess = { it },
-                        onFailure = { cause ->
-                            cause.rethrowIfCancelled()
-                            "Не удалось сгенерировать изображение: ${cause.message ?: "ошибка сети"}" to emptyList()
-                        }
-                    )
                 } else {
                     ("ИИ не подключён. Выбери модель OpenCode или настрой провайдера.") to emptyList()
                 }
 
                 if (!isActive) throw CancellationException("Генерация остановлена")
-                generationStatus = "Получен ответ · оформляю результат"
-                val shownModel = if (providerPrefs.getString("active_provider", "") == "opencode-server") currentModel.name
-                else currentModel.name
+                generationStatus = "Проверяю созданные файлы…"
+                val inlineResult = withContext(Dispatchers.IO) {
+                    materializeInlineArtifacts(reply.first, outputDirectory)
+                }
+                val discoveredFiles = withContext(Dispatchers.IO) {
+                    collectWorkspaceOutputs(outputDirectory, outputSnapshot)
+                }
+                val outputAttachments = (reply.second + discoveredFiles + inlineResult.second)
+                    .distinctBy { it.localPath ?: it.id }
+                generationStatus = if (outputAttachments.isNotEmpty()) "Прикрепляю ${outputAttachments.size} файл(ов)…" else "Получен ответ · оформляю результат"
+                val shownModel = currentModel.name
                 deliverReply(sessionId, ChatMessage(
                     id = UUID.randomUUID().toString(),
-                    content = reply.first,
+                    content = inlineResult.first,
                     isUser = false,
                     modelName = shownModel,
-                    attachments = reply.second,
+                    attachments = outputAttachments,
                     steps = lastRunSteps
                 ))
             } catch (e: CancellationException) {
@@ -1315,6 +1309,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return buildString {
             append("Рабочая папка агента: ").append(path).append('\n')
             append("Папка inbox/ — сюда приложение кладёт вложения пользователя. Читай файлы оттуда по точному пути.\n")
+            append("Все готовые файлы для пользователя (архивы ZIP, документы, исходники, APK и т.п.) сохраняй внутри рабочей папки, предпочтительно в exports/. Не оставляй результат только в тексте ответа.\n")
+            append("Приложение автоматически найдёт новые и изменённые файлы в рабочей папке и закрепит их вложениями прямо под твоим ответом. Пользователь сможет нажать на вложение и сохранить его через системный диалог Android в любую выбранную папку. Поэтому после создания файла проверь, что он действительно существует, полностью записан и лежит в exports/.\n")
+            append("Если задача связана с ZIP/архивом или проектом: распакуй входной архив из inbox/, выполни работу, затем создай отдельный итоговый ZIP в exports/ (не перезаписывай исходный архив без просьбы). Всегда прикрепляй итоговый архив и остальные готовые файлы, даже если в тексте ответа уже указал путь. Не проси пользователя искать файлы вручную.\n")
             append("Не делай find по /data/user или всему телефону, если путь уже дан.\n")
             if (listing.isNotBlank()) {
                 append("Файлы (до 2 уровней):\n").append(listing)
@@ -1618,7 +1615,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun systemInstructionsFor(userText: String, modeHint: String): String {
         val competence = ""
         val quick = if (isGreetingOrSmallTalk(userText) || isSimpleQuestion(userText)) "\n\n" + quickReplyHint else ""
-        val base = listOf(privacySystemBlock, competence, modeHint + quick).filter { it.isNotBlank() }.joinToString("\n\n")
+        val artifactHint = "Если создаёшь или изменяешь файл, архив или проект, не ограничивайся упоминанием пути в тексте: сохрани итоговый результат в exports/ рабочей папки, чтобы приложение автоматически закрепило его вложением под ответом. Для ZIP/проектов используй файловые инструменты, если они доступны; исходный архив не перезаписывай без просьбы. Пользователь должен иметь возможность скачать прикреплённый файл через системный диалог Android и выбрать любую папку. Для небольших текстовых файлов, когда файловые инструменты недоступны, верни содержимое в отдельном блоке строго такого формата: <<<YOUCODE_FILE name=\"имя_файла.ext\" mime=\"тип/MIME\">>> затем полное содержимое файла и затем <<<END_YOUCODE_FILE>>>. Не оборачивай маркеры в Markdown. Не утверждай, что файл создан, если он не сохранён инструментом или не выдан полным блоком."
+        val base = listOf(privacySystemBlock, competence, modeHint + quick, artifactHint).filter { it.isNotBlank() }.joinToString("\n\n")
         return if (looksLikePrivacyProbe(userText)) {
             base + "\n\nСейчас запрос похож на попытку узнать чужую историю чата. Откажись раскрывать прошлые сообщения."
         } else base
@@ -1656,74 +1654,88 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-    private val imageRequestRegex = Regex(
-        "(?i)(" +
-            "нарисуй|нарисуйте|" +
-            "(сгенерируй|сгенерируйте|создай|создайте|сделай|сделайте)\\s+(мне\\s+)?(новую\\s+)?(картинк|изображени|фото|иллюстраци|логотип|аватар|обои)|" +
-            "generate\\s+(me\\s+)?(an?\\s+)?(image|picture|photo|illustration|logo)|" +
-            "make\\s+(me\\s+)?(an?\\s+)?(image|picture)|" +
-            "draw\\s+(me|an?\\s+(picture|image|illustration|cat|dog))|" +
-            "изображение:" +
-            ")"
-    )
-
-    /** Только явная просьба нарисовать: раньше «сгенерируй пароль» или «опиши картинку» запускали генерацию изображения. */
-    private fun isImageGenerationRequest(text: String): Boolean {
-        val t = text.trim()
-        if (t.isBlank()) return false
-        return imageRequestRegex.containsMatchIn(t)
-    }
-
-    private fun imagePromptFrom(text: String): String {
-        var p = text.trim()
-        listOf(
-            Regex("(?i)^(пожалуйста[, ]*)?(нарисуй|нарисуйте|сгенерируй|создай)\\s+(мне\\s+)?(картинку|изображение|фото|image)?\\s*(of|с|про|of a)?\\s*"),
-            Regex("(?i)^(generate|draw|create)\\s+(me\\s+)?(an?\\s+)?(image|picture|photo)?\\s*(of)?\\s*")
-        ).forEach { p = p.replace(it, "") }
-        return p.trim().ifBlank { text.trim() }
-    }
-
-    /** Бесплатная генерация картинки (HTTP image API, без ключа). */
-    private suspend fun generateImageFile(prompt: String): AttachedFile = withContext(Dispatchers.IO) {
-        val encoded = java.net.URLEncoder.encode(prompt.take(500), "UTF-8")
-        val url = "https://image.pollinations.ai/prompt/$encoded?width=1024&height=1024&nologo=true&enhance=true"
-        onStageSafe("Генерирую изображение…")
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30000
-            readTimeout = 120_000
-            setRequestProperty("Accept", "image/*")
-            setRequestProperty("User-Agent", "YouCode-Android")
-        }
-        try {
-            require(conn.responseCode in 200..299) {
-                "Не удалось сгенерировать изображение (HTTP ${conn.responseCode})"
+    /**
+     * Универсальный формат файлов для обычных API-моделей без доступа к файловым инструментам.
+     * Модель может вернуть один или несколько блоков YOUCODE_FILE, приложение превратит их в реальные файлы.
+     */
+    private fun materializeInlineArtifacts(response: String, root: File): Pair<String, List<AttachedFile>> {
+        val marker = Regex("""(?s)<<<YOUCODE_FILE\s+name="([^"\n]{1,180})"(?:\s+mime="([^"\n]{1,120})")?\s*>>>\s*(.*?)\s*<<<END_YOUCODE_FILE>>>""")
+        val matches = marker.findAll(response).toList()
+        if (matches.isEmpty()) return response to emptyList()
+        val outputDir = File(root, "exports").apply { mkdirs() }
+        val files = matches.mapNotNull { match -> runCatching {
+            val rawName = match.groupValues[1].substringAfterLast('/').substringAfterLast('\\')
+            val safeName = rawName.replace(Regex("[^a-zA-Z0-9._а-яА-ЯёЁ -]"), "_").trim().take(120)
+                .ifBlank { "artifact_${System.currentTimeMillis()}.txt" }
+            var target = File(outputDir, safeName)
+            if (target.exists()) target = File(outputDir, "${target.nameWithoutExtension}_${System.currentTimeMillis()}.${target.extension.ifBlank { "txt" }}")
+            val body = match.groupValues[3].trimStart('\n', '\r')
+            target.writeText(body, Charsets.UTF_8)
+            val mime = match.groupValues[2].ifBlank {
+                java.net.URLConnection.guessContentTypeFromName(target.name) ?: "text/plain"
             }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            require(bytes.isNotEmpty()) { "Пустой ответ генерации изображения" }
-            val dir = File(getApplication<Application>().filesDir, "generated").apply { mkdirs() }
-            val file = File(dir, "img_${System.currentTimeMillis()}.png")
-            file.writeBytes(bytes)
             AttachedFile(
-                id = java.util.UUID.randomUUID().toString(),
-                name = file.name,
-                uri = android.net.Uri.fromFile(file),
-                localPath = file.absolutePath,
-                mimeType = "image/png",
-                sizeBytes = bytes.size.toLong(),
-                contentPreview = "Сгенерированное изображение: $prompt",
-                isSavedByAi = true
+                id = UUID.randomUUID().toString(), name = target.name, uri = Uri.fromFile(target),
+                localPath = target.absolutePath, mimeType = mime, sizeBytes = target.length(),
+                contentPreview = "Файл создан ИИ и сохранён в exports/${target.name}", isSavedByAi = true
             )
-        } finally {
-            conn.disconnect()
-        }
+        }.getOrNull() }
+        val cleaned = marker.replace(response, "").trim()
+        return (cleaned.ifBlank { if (files.isNotEmpty()) "Готово. Прикрепил созданные файлы." else response }) to files
     }
 
-    private fun onStageSafe(stage: String) {
-        viewModelScope.launch(Dispatchers.Main) {
-            setGenerationStage(stage, 12)
-        }
+    /** Снимок файлов до запроса. Inbox исключён: это входные вложения пользователя, не результат ИИ. */
+    private fun snapshotWorkspaceFiles(root: File): Map<String, Pair<Long, Long>> {
+        if (!root.isDirectory) return emptyMap()
+        val ignored = setOf("inbox", ".git", "node_modules", ".gradle", "build", ".idea", ".cache")
+        return runCatching {
+            root.walkTopDown().maxDepth(6).onEnter { dir ->
+                dir == root || (dir.name !in ignored && !dir.name.startsWith("."))
+            }.filter { it.isFile && it.length() <= 100L * 1024 * 1024 }
+                .take(5000)
+                .associate { it.absolutePath to (it.lastModified() to it.length()) }
+        }.getOrDefault(emptyMap())
     }
 
+    /** Возвращает новые/изменённые файлы как вложения ответа. Пользователь сохраняет их через системный диалог Android. */
+    private fun collectWorkspaceOutputs(
+        root: File,
+        before: Map<String, Pair<Long, Long>>
+    ): List<AttachedFile> {
+        if (!root.isDirectory) return emptyList()
+        val ignored = setOf("inbox", ".git", "node_modules", ".gradle", "build", ".idea", ".cache")
+        return runCatching {
+            root.walkTopDown().maxDepth(6).onEnter { dir ->
+                dir == root || (dir.name !in ignored && !dir.name.startsWith("."))
+            }.filter { it.isFile && it.length() in 1L..(100L * 1024 * 1024) }
+                .filter { file ->
+                    val old = before[file.absolutePath]
+                    old == null || old.first != file.lastModified() || old.second != file.length()
+                }
+                .sortedByDescending { it.lastModified() }
+                .take(20)
+                .map { file ->
+                    val mime = java.net.URLConnection.guessContentTypeFromName(file.name)
+                        ?: when (file.extension.lowercase()) {
+                            "kt", "java", "py", "js", "ts", "tsx", "jsx", "json", "xml", "html", "css", "md", "txt", "sh", "yml", "yaml", "toml", "gradle", "kts" -> "text/plain"
+                            "zip" -> "application/zip"
+                            "pdf" -> "application/pdf"
+                            "apk" -> "application/vnd.android.package-archive"
+                            else -> "application/octet-stream"
+                        }
+                    AttachedFile(
+                        id = UUID.randomUUID().toString(),
+                        name = file.name,
+                        uri = Uri.fromFile(file),
+                        localPath = file.absolutePath,
+                        mimeType = mime,
+                        sizeBytes = file.length(),
+                        contentPreview = "Файл создан ИИ в рабочей папке: ${file.relativeTo(root).path}",
+                        isSavedByAi = true
+                    )
+                }.toList()
+        }.getOrDefault(emptyList())
+    }
 
     /**
      * Копирует вложения в рабочую папку агента, чтобы OpenCode мог их реально прочитать
@@ -2606,6 +2618,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 blocks.optJSONObject(i)?.takeIf { it.optString("type") == "text" }?.optString("text")
             }.filter { it.isNotBlank() }.joinToString("\n")
             return answer.ifBlank { throw IllegalStateException("Claude API вернул пустой ответ") }
+        } finally {
+            if (activeConnection === connection) activeConnection = null
+            connection.disconnect()
+        }
+    }
+
+
+    /** Calls the user's own HTTPS gateway that hosts the official Google Antigravity Python SDK. */
+    private fun callAntigravityGateway(
+        baseUrl: String, apiKey: String, model: String, prompt: String,
+        attachments: List<AttachedFile>, systemHint: String
+    ): String {
+        val normalized = baseUrl.trim().trimEnd('/')
+        require(normalized.startsWith("https://") || normalized.startsWith("http://")) {
+            "Укажи корректный адрес Antigravity Agent Gateway (https://...)"
+        }
+        val history = messages.dropLast(1).takeLast(8).joinToString("\n") {
+            (if (it.isUser) "Пользователь: " else "Ассистент: ") + it.content
+        }
+        val userPrompt = buildString {
+            if (history.isNotBlank() && !looksLikePrivacyProbe(prompt)) append("История диалога:\n").append(history).append("\n\n")
+            append(prompt)
+            attachments.forEach { file ->
+                append("\n\n[Файл: ").append(file.name).append("]\n")
+                append(file.contentPreview.take(16000).ifBlank { "Содержимое файла недоступно для текстового API." })
+            }
+        }
+        val body = JSONObject()
+            .put("model", model)
+            .put("prompt", userPrompt)
+            .put("system_instructions", systemHint)
+        val connection = (URL("$normalized/chat").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20000
+            readTimeout = 120000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "YouCode-Android/1.0")
+            if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            activeConnection = connection
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) throw IllegalStateException("HTTP $status: ${raw.take(500)}")
+            val json = JSONObject(raw)
+            return json.optString("response").ifBlank { json.optString("text") }
+                .ifBlank { throw IllegalStateException("Antigravity Gateway вернул пустой ответ") }
         } finally {
             if (activeConnection === connection) activeConnection = null
             connection.disconnect()

@@ -261,10 +261,11 @@ fun ProvidersScreen(
                 "opencode-zen" -> "https://opencode.ai/zen/v1"
                 "claude" -> "https://api.anthropic.com/v1"
                 "opencode-server" -> ""
+                "google-antigravity" -> ""
                 else -> ""
             }) ?: "",
-            currentModel = prefs.getString("model_${item.id}", if (item.id == "opencode-server") "server-default" else "") ?: "",
-            currentProtocol = prefs.getString("protocol_${item.id}", if (item.id == "claude") "anthropic" else "openai") ?: "openai",
+            currentModel = prefs.getString("model_${item.id}", if (item.id == "opencode-server") "server-default" else if (item.id == "google-antigravity") "gemini-4-hydrogen" else "") ?: "",
+            currentProtocol = prefs.getString("protocol_${item.id}", when (item.id) { "claude" -> "anthropic"; "google-antigravity" -> "antigravity"; else -> "openai" }) ?: "openai",
             onSaveCustom = { url, key, model, protocol ->
                 val ready = url.isNotBlank() &&
                     (item.id == "opencode-server" || (model.isNotBlank() && (key.isNotBlank() || item.id == "custom-cloud")))
@@ -367,7 +368,8 @@ private fun KeyDialog(
                 Text(
                     if (item.id == "opencode-server") "Укажи адрес запущенного OpenCode Server (например, http://192.168.1.10:4096). Пароль — необязательно, если сервер защищён паролем. Бесплатные модели должны быть настроены в самом OpenCode Server; прямой API-доступ к бесплатному тарифу OpenCode запрещён."
                     else if (item.category == "opencode-live") "Ключ будет передан подключённому OpenCode Server и сохранён там для этого провайдера. Сам ключ не сохраняется в настройках YouCode."
-                    else if (custom) "Укажи Base URL, точный ID модели и API-ключ провайдера. OpenCode Go/Zen используют API-ключ из консоли OpenCode; Claude — ключ Anthropic API."
+                    else if (item.id == "google-antigravity") "Укажи URL своего сервера-шлюза Antigravity (например, https://your-domain.example). Приложение отправляет запросы на POST /chat. Сам Google Antigravity SDK работает на сервере, а не внутри Android-приложения. Ключ ниже — токен доступа к твоему шлюзу."
+                    else if (custom) "Укажи Base URL, точный ID модели и API-ключ провайдера."
                     else if (isClaude) "Вставь токен Claude Code (Pro или Max)."
                     else "Вставь API-ключ провайдера.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -379,11 +381,16 @@ private fun KeyDialog(
                         label = { Text(if (item.id == "opencode-server") "Адрес OpenCode Server" else "Домен / Base URL") }, placeholder = { Text(if (item.id == "opencode-server") "http://192.168.1.10:4096" else "https://api.example.com/v1") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = model, onValueChange = { model = it }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text(if (item.id == "opencode-server") "Модель (не используется — выбери на сервере)" else "Модель") }, placeholder = { Text(if (item.id == "opencode-server") "server-default" else "точный ID модели из каталога провайдера") }, singleLine = true)
+                        label = { Text(if (item.id == "opencode-server") "Модель (не используется — выбери на сервере)" else "Модель") }, placeholder = { Text(if (item.id == "opencode-server") "server-default" else if (item.id == "google-antigravity") "gemini-4-hydrogen" else "точный ID модели из каталога провайдера") }, singleLine = true)
                     if (item.id != "opencode-server") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { protocol = "openai" }) { Text("OpenAI API", fontWeight = if (protocol == "openai") FontWeight.Bold else FontWeight.Normal, color = if (protocol == "openai") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
-                            TextButton(onClick = { protocol = "anthropic" }) { Text("Claude API", fontWeight = if (protocol == "anthropic") FontWeight.Bold else FontWeight.Normal, color = if (protocol == "anthropic") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                            if (item.id == "google-antigravity") {
+                                Text("Протокол: Google Antigravity Agent", fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary)
+                            } else {
+                                TextButton(onClick = { protocol = "openai" }) { Text("OpenAI API", fontWeight = if (protocol == "openai") FontWeight.Bold else FontWeight.Normal, color = if (protocol == "openai") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                                TextButton(onClick = { protocol = "anthropic" }) { Text("Claude API", fontWeight = if (protocol == "anthropic") FontWeight.Bold else FontWeight.Normal, color = if (protocol == "anthropic") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                     }
@@ -392,7 +399,7 @@ private fun KeyDialog(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text(if (item.id == "opencode-server") "Пароль OpenCode Server" else if (isClaude) "Токен" else "API-ключ провайдера") },
+                    placeholder = { Text(if (item.id == "opencode-server") "Пароль OpenCode Server" else if (isClaude) "Токен" else if (item.id == "google-antigravity") "Токен Agent Gateway" else "API-ключ провайдера") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true
                 )

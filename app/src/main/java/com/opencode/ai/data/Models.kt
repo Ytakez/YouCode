@@ -17,7 +17,7 @@ data class AttachedFile(
     val id: String,
     val name: String,
     val uri: Uri? = null,
-    /** Абсолютный путь на диске (сгенерированные картинки, копии фото). */
+    /** Абсолютный путь к локальному файлу или вложению. */
     val localPath: String? = null,
     val mimeType: String = "text/plain",
     val sizeBytes: Long = 0,
@@ -182,6 +182,7 @@ object SampleData {
         ProviderItem("opencode-zen", "OpenCode Zen", "Аккаунт opencode: бесплатные модели, а с балансом все модели Zen, включая Claude, GPT и Gemini.", "opencode"),
         ProviderItem("claude", "Claude", "Подписка Claude Pro или Max через официальный Claude Code.", "opencode"),
         ProviderItem("custom-cloud", "Свой Cloud / API", "Любой OpenAI-совместимый API: вставь домен, ключ и модель", "key", true),
+        ProviderItem("google-antigravity", "Google Antigravity Agent", "Агент Google на базе Antigravity SDK и Gemini. Требуется адрес твоего Antigravity Agent Gateway.", "key", true),
         ProviderItem("302ai", "302.AI", "API-ключ", "key", true),
         ProviderItem("50x", "50X", "API-ключ", "key", true),
         ProviderItem("abacus", "Abacus", "API-ключ", "key", true),
