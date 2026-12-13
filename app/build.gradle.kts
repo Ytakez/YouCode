@@ -23,8 +23,8 @@ android {
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_gXGst8Hdc4LbcdGqMF4MbA_bwAodaTr\"")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"${googleOauthValue("googleOauthClientId", "GOOGLE_OAUTH_CLIENT_ID")}\"")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_SECRET", "\"${googleOauthValue("googleOauthClientSecret", "GOOGLE_OAUTH_CLIENT_SECRET")}\"")
-        versionCode = 25
-        versionName = "1.6.0"
+        versionCode = 26
+        versionName = "1.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

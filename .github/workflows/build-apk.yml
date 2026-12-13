@@ -59,7 +59,13 @@ jobs:
           fi
           ls -lh "$SO"
 
+      - name: Add Linux runtime (proot from Termux)
+        run: sh engine/build-linux.sh || echo "::warning::proot не добавлен: раздел Linux в приложении будет недоступен"
+
       - name: Build Debug APK
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Check APK contains native engine
